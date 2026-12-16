@@ -51,7 +51,7 @@ func ValidateCooperativeSpend(terms CooperativeSpendTerms, raw []byte) (
 	if err != nil {
 		return nil, err
 	}
-	pkg, err := DecodePackage(raw)
+	pkg, err := decodeFundedPackage(raw, terms.InputProof)
 	if err != nil {
 		return nil, err
 	}
@@ -69,8 +69,7 @@ func ValidateCooperativeSpend(terms CooperativeSpendTerms, raw []byte) (
 	}
 	funded := terms.Input
 	in := pkg.Inputs[0]
-	if !bytes.Equal(in.ProofSource.Blob, terms.InputProof) ||
-		in.AnchorOutpoint != funded.AnchorOutpoint ||
+	if in.AnchorOutpoint != funded.AnchorOutpoint ||
 		in.ScriptKey != funded.ScriptKey ||
 		in.Amount != funded.Amount {
 

@@ -184,6 +184,21 @@ func TestLogAndExportArchivedProofAwaitsConfirmation(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, raw, exported)
 
+	// A non-local output may retain its orphaned proof after the same
+	// transaction confirms at a different height.
+	chain.blocks[200] = &wire.MsgBlock{}
+	renewed := archivedOutputProof(t, pkg, 201)
+	chain.blocks[201] = bindingBlock(renewed)
+	chain.tip = 203
+	_, err = LogAndExport(t.Context(), wallet, chain, 3, pkg, false)
+	require.ErrorIs(t, err, ErrStaleArchiveProof)
+	require.NotErrorIs(t, err, swapkit.ErrPending)
+
+	// A refreshed archive entry restores delivery without another log.
+	client.file.RawProofFile = bindingRaw(t, renewed)
+	exported, err = LogAndExport(t.Context(), wallet, chain, 3, pkg, false)
+	require.NoError(t, err)
+	require.Equal(t, client.file.RawProofFile, exported)
 	require.Nil(t, recovery.logged)
 	require.Empty(t, recovery.lookups)
 }

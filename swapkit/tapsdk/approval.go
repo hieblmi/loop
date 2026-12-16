@@ -10,6 +10,7 @@ import (
 	"github.com/btcsuite/btcd/wire"
 	"github.com/lightninglabs/loop/swapkit"
 	sdk "github.com/lightninglabs/tap-sdk"
+	"github.com/lightninglabs/taproot-assets/asset"
 	"github.com/lightninglabs/taproot-assets/tappsbt"
 )
 
@@ -209,18 +210,7 @@ func approvePlan(plan *sdk.CustomAnchorPlan, template *wire.MsgTx,
 				"asset anchor authority or timelocks differ from approval",
 			)
 		}
-		key := virtual.ScriptKey
-		if key.TweakedScriptKey == nil || key.RawKey.PubKey == nil ||
-			!bytes.Equal(
-				key.RawKey.PubKey.SerializeCompressed(),
-				expected.ScriptKey.KeyDesc.RawKeyBytes[:],
-			) ||
-			uint32(
-				key.RawKey.Family,
-			) != expected.ScriptKey.KeyDesc.KeyLocator.Family ||
-			key.RawKey.Index != expected.ScriptKey.KeyDesc.KeyLocator.Index ||
-			!bytes.Equal(key.Tweak, expected.ScriptKey.TapTweak) {
-
+		if !matchesDescriptor(virtual.ScriptKey, expected.ScriptKey) {
 			return fmt.Errorf(
 				"asset key derivation differs from approval",
 			)
@@ -328,4 +318,15 @@ func checkWalletFunding(funding sdk.CustomAnchorFundingPlan) error {
 		return fmt.Errorf("wallet funding requires newly added wallet change")
 	}
 	return nil
+}
+
+// matchesDescriptor compares the wallet derivation used when logging an
+// output. The public script key is checked separately against the summary.
+func matchesDescriptor(key asset.ScriptKey, expected sdk.ScriptKey) bool {
+	return key.TweakedScriptKey != nil && key.RawKey.PubKey != nil &&
+		bytes.Equal(key.RawKey.PubKey.SerializeCompressed(),
+			expected.KeyDesc.RawKeyBytes[:]) &&
+		uint32(key.RawKey.Family) == expected.KeyDesc.KeyLocator.Family &&
+		key.RawKey.Index == expected.KeyDesc.KeyLocator.Index &&
+		bytes.Equal(key.Tweak, expected.TapTweak)
 }

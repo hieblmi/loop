@@ -3,6 +3,7 @@ package tapsdk
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/btcsuite/btcd/btcutil/psbt"
@@ -123,10 +124,24 @@ func verifyProof(ctx context.Context, wallet *sdk.Wallet,
 	return p, nil
 }
 
+// ErrStaleArchiveProof identifies a proof whose anchor block left the active
+// chain. An external output may need a refreshed proof from its publisher.
+var ErrStaleArchiveProof = errors.New(
+	"archived proof refers to a disconnected block",
+)
+
 // checkConfirmation requires current-chain inclusion and optional spendability.
 func checkConfirmation(ctx context.Context, chain Chain,
 	minConfs uint32, p *proof.Proof,
 	unspent bool) error {
+
+	return confirmProof(ctx, chain, minConfs, p, unspent, swapkit.ErrPending)
+}
+
+// confirmProof lets archive readers distinguish a stale block from a lack
+// of confirmations. Callers verifying a supplied proof can still retry it.
+func confirmProof(ctx context.Context, chain Chain, minConfs uint32,
+	p *proof.Proof, unspent bool, stale error) error {
 
 	if chain == nil || p == nil || minConfs == 0 || p.BlockHeight == 0 ||
 		p.OutPoint().Index >= uint32(len(p.AnchorTx.TxOut)) {
@@ -145,7 +160,7 @@ func checkConfirmation(ctx context.Context, chain Chain,
 		return err
 	}
 	if hash != p.BlockHeader.BlockHash() {
-		return swapkit.ErrPending
+		return stale
 	}
 	if len(p.TxMerkleProof.Nodes) != len(p.TxMerkleProof.Bits) ||
 		!p.TxMerkleProof.Verify(&p.AnchorTx, p.BlockHeader.MerkleRoot) {
@@ -230,7 +245,9 @@ func BindFinalPackage(approved *sdk.CustomAnchorTransferPackage,
 // An archived exact proof returns its own confirmation result, and an anchor
 // that tapd already logged returns ErrPending. An archived proof that cannot
 // be read is a fault of the archive and is reported as such: it is neither an
-// outstanding confirmation nor a reason to log the transfer. The lookup and
+// outstanding confirmation nor a reason to log the transfer. An orphaned
+// archive entry returns ErrStaleArchiveProof. Request a current proof
+// before proceeding, as tapd may not refresh external outputs. The lookup and
 // the publication are not atomic; the caller serializes invocations for one
 // package.
 func LogAndExport(ctx context.Context, wallet *sdk.Wallet,
@@ -293,7 +310,9 @@ func logAndExport(ctx context.Context, wallet *sdk.Wallet,
 		}
 		// The caller verifies the proof with its contract exactly once.
 		// Here a current confirmation distinguishes archive lag from success.
-		err = checkConfirmation(ctx, chain, minConfs, p, false)
+		err = confirmProof(
+			ctx, chain, minConfs, p, false, ErrStaleArchiveProof,
+		)
 		if err != nil {
 			return nil, true, err
 		}

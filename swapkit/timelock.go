@@ -82,8 +82,9 @@ func (t LoopInTimelocks) Validate() error {
 
 // ValidatePayment additionally bounds the server's outgoing payment. The
 // payment expiry is the highest absolute CLTV of any HTLC the server offers
-// for the swap invoice, which is the last height at which it can still learn
-// the preimage. The server needs the execution window after that height.
+// for the swap invoice. A timeout locked to that height can first confirm
+// in the following block. The preimage can still be revealed in that block,
+// so reserve the full execution window after observing it on chain.
 //
 // This is the rule for a swap in which the server learns the preimage by
 // paying the client's invoice. A swap in which the server owns the preimage
@@ -101,7 +102,7 @@ func (t LoopInTimelocks) ValidatePayment(paymentExpiry uint32) error {
 		return fmt.Errorf("%w: payment expiry %d is below tip %d",
 			ErrTimelockOrder, paymentExpiry, t.Tip)
 	}
-	if uint64(paymentExpiry)+uint64(t.ExecutionDelta) >
+	if uint64(paymentExpiry)+1+uint64(t.ExecutionDelta) >
 		uint64(t.HTLCExpiry) {
 
 		return fmt.Errorf("%w: payment expiry %d leaves fewer than %d "+
@@ -183,13 +184,21 @@ func (t LoopOutTimelocks) Validate() error {
 	return nil
 }
 
-// ValidatePayment bounds the server's incoming payment. The settle deadline is
-// the last height at which the server's node still settles the HTLCs it
-// accepted for the swap invoice. It is lower than the lowest CLTV expiry of
-// those HTLCs: lnd cancels a hold invoice a number of blocks before its HTLCs
-// expire, so that it does not have to go to chain for them. The caller takes
-// the deadline from its own node, as the lowest accepted expiry minus the
-// node's cancellation margin, and must not pass the raw expiry.
+// SettleDeadline returns the last height before LND may cancel a held
+// invoice. LND cancels at height + margin >= lowest accepted HTLC expiry.
+func SettleDeadline(lowestExpiry, margin uint32) (uint32, error) {
+	if err := validateHeight("HTLC expiry", lowestExpiry); err != nil {
+		return 0, err
+	}
+	if uint64(lowestExpiry) <= uint64(margin)+1 {
+		return 0, fmt.Errorf("%w: no settlement window", ErrTimelockOrder)
+	}
+	return lowestExpiry - margin - 1, nil
+}
+
+// ValidatePayment bounds the server's incoming payment. Use SettleDeadline
+// with the lowest accepted HTLC expiry and the node's cancellation margin
+// to obtain the last height at which the invoice can still settle.
 //
 // The client can reveal the preimage on chain until the HTLC expires, so the
 // server must be able to settle for the whole settle window after that height.

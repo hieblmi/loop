@@ -112,3 +112,11 @@ func TestValidateCooperativeSpend(t *testing.T) {
 	_, err = ValidateCooperativeSpend(terms, raw[:len(raw)-1])
 	require.Error(t, err)
 }
+
+func TestCooperativeInputProofPreflight(t *testing.T) {
+	f := newLoopOutFixture(t)
+	_, err := ValidateCooperativeSpend(
+		cooperativeTerms(f), differentFundingProof(t, f),
+	)
+	require.ErrorIs(t, err, swapkit.ErrInvalid)
+}

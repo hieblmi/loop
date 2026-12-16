@@ -1,7 +1,9 @@
 package tapsdk
 
 import (
+	"bytes"
 	"crypto/sha256"
+	"encoding/base64"
 	"testing"
 
 	"github.com/btcsuite/btcd/btcec/v2"
@@ -10,6 +12,7 @@ import (
 	"github.com/lightninglabs/loop/swapkit"
 	sdk "github.com/lightninglabs/tap-sdk"
 	"github.com/lightninglabs/taproot-assets/commitment"
+	"github.com/lightninglabs/taproot-assets/tappsbt"
 	"github.com/stretchr/testify/require"
 )
 
@@ -301,7 +304,9 @@ func TestHTLCTransferRequiresSweepBudget(t *testing.T) {
 	_, err := ValidateHTLCPackage(f.terms, raw, budget)
 	require.NoError(t, err)
 	_, err = ValidateHTLCPackage(f.terms, raw, 0)
-	require.NoError(t, err)
+	require.ErrorIs(t, err, swapkit.ErrInvalid)
+	_, err = HTLCRequest(f.terms, 0)
+	require.ErrorIs(t, err, swapkit.ErrInvalid)
 
 	// One more satoshi would leave the spend's output below the limit.
 	// RecoveryRequest refuses the same fee for the same value, so a package
@@ -338,5 +343,74 @@ func TestHTLCTransferRequiresFixedAssetKey(t *testing.T) {
 	require.NotNil(t, pkg.Outputs[0].OPTrueSpend)
 
 	_, err = ValidateHTLCPackage(f.terms, raw, 1_000)
+	require.ErrorIs(t, err, swapkit.ErrInvalid)
+}
+
+// TestHTLCOutputMetadata checks that logging uses the agreed key descriptor
+// and that no third-party proof delivery is requested.
+func TestHTLCOutputMetadata(t *testing.T) {
+	f := newLoopOutFixture(t)
+	base, err := DecodePackage(f.commit(t))
+	require.NoError(t, err)
+	for _, field := range []string{"tweak", "family", "index", "raw key"} {
+		t.Run(field, func(t *testing.T) {
+			pkg := base.Clone()
+			packet, err := tappsbt.Decode(pkg.ActiveVirtualPsbts[0])
+			require.NoError(t, err)
+			key := &packet.Outputs[0].ScriptKey
+			switch field {
+			case "tweak":
+				key.Tweak = nil
+			case "family":
+				key.RawKey.Family++
+			case "index":
+				key.RawKey.Index++
+			case "raw key":
+				key.RawKey.PubKey = bindingKey(7).PubKey()
+			}
+			pkg.ActiveVirtualPsbts[0], err = tappsbt.Encode(packet)
+			require.NoError(t, err)
+			pkg, err = pkg.Seal()
+			require.NoError(t, err)
+			raw, err := pkg.MarshalBinary()
+			require.NoError(t, err)
+			_, err = ValidateHTLCPackage(f.terms, raw, 1000)
+			require.ErrorIs(t, err, swapkit.ErrInvalid)
+		})
+	}
+	t.Run("courier", func(t *testing.T) {
+		req, err := HTLCRequest(f.terms, 1000)
+		require.NoError(t, err)
+		req.Outputs[0].ProofDelivery.CourierAddress =
+			"hashmail://example.org:443"
+		raw := commitHTLCRequest(t, req)
+		_, err = ValidateHTLCPackage(f.terms, raw, 1000)
+		require.ErrorIs(t, err, swapkit.ErrInvalid)
+	})
+}
+
+// differentFundingProof replaces only the encoded proof with a different
+// confirmation of the same output. Reject it before SDK integrity validation.
+func differentFundingProof(t *testing.T, f *loopOutFixture) []byte {
+	t.Helper()
+	p, err := LastProof(f.terms.InputProof)
+	require.NoError(t, err)
+	p.BlockHeight++
+	other := bindingRaw(t, p)
+	raw := f.commit(t)
+	encode := func(b []byte) []byte {
+		return []byte(base64.StdEncoding.EncodeToString(b))
+	}
+	old := encode(f.terms.InputProof)
+	require.True(t, bytes.Contains(raw, old))
+	return bytes.ReplaceAll(raw, old, encode(other))
+}
+
+func TestHTLCInputProofPreflight(t *testing.T) {
+	f := newLoopOutFixture(t)
+	_, err := ValidateHTLCPackage(f.terms, differentFundingProof(t, f), 1000)
+	require.ErrorIs(t, err, swapkit.ErrInvalid)
+	_, err = ValidateHTLCPackage(f.terms,
+		make([]byte, swapkit.PublicRPCMaxBytes+1), 1000)
 	require.ErrorIs(t, err, swapkit.ErrInvalid)
 }

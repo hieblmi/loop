@@ -18,6 +18,14 @@ import (
 // allocating their declared length. The proof file itself fits comfortably
 // within the proof-path budget, including its valid checksum.
 func TestAssetProofPathMalformedRecordLength(t *testing.T) {
+	testMalformedRecordLength(t, func(t *testing.T, raw []byte) {
+		path := &sdk.AssetProofPath{ConfirmedBaseProof: raw}
+		require.ErrorIs(t, path.Validate(), sdk.ErrAssetProofPathInvalid)
+	})
+}
+
+func testMalformedRecordLength(t *testing.T, check func(*testing.T, []byte)) {
+	t.Helper()
 	for _, length := range []uint64{math.MaxInt64, math.MaxUint64} {
 		t.Run(strconv.FormatUint(length, 10), func(t *testing.T) {
 			var raw bytes.Buffer
@@ -42,12 +50,9 @@ func TestAssetProofPathMalformedRecordLength(t *testing.T) {
 			hash.Write(raw.Bytes())
 			file.Write(hash.Sum(nil))
 
-			path := &sdk.AssetProofPath{ConfirmedBaseProof: file.Bytes()}
-			var err error
 			require.NotPanics(t, func() {
-				err = path.Validate()
+				check(t, file.Bytes())
 			})
-			require.ErrorIs(t, err, sdk.ErrAssetProofPathInvalid)
 		})
 	}
 }

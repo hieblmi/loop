@@ -2,6 +2,7 @@ package tapsdk
 
 import (
 	"bytes"
+	"encoding/json"
 	"reflect"
 
 	"github.com/btcsuite/btcd/btcutil/psbt"
@@ -128,8 +129,8 @@ func (t HTLCTerms) signingPlan() sdk.CustomAnchorInputSigningPlan {
 // keeps the whole funding anchor value in the HTLC at output zero and adds a
 // zero-value pay-to-anchor output at index one. Its publisher pays the fee with
 // a child of that output and submits both as one package, so the fee is chosen
-// at broadcast time. maxSweepFee is the fee the HTLC output must still be able
-// to pay for its later claim or refund.
+// at broadcast time. maxSweepFee is the positive, absolute fee in satoshis
+// the HTLC output must be able to pay for its later claim or refund.
 func HTLCRequest(terms HTLCTerms, maxSweepFee uint64) (
 	*sdk.CustomAnchorRequest, error) {
 
@@ -192,11 +193,42 @@ func HTLCRequest(terms HTLCTerms, maxSweepFee uint64) (
 // limit. The claim and the refund are single-input, single-output transactions
 // that take their fee from the HTLC output's own value.
 func checkSweepBudget(value int64, maxSweepFee uint64) error {
-	if value < 330 || maxSweepFee > uint64(value-330) {
+	if maxSweepFee == 0 || value < 330 || maxSweepFee > uint64(value-330) {
 		return swapkit.ErrInvalid
 	}
 
 	return nil
+}
+
+// decodeFundedPackage checks the single confirmed input against the proof
+// already validated by fundedPrevout. SDK unmarshaling validates embedded
+// proof sources immediately, so check the binding before invoking it.
+// Use the SDK's JSON semantics and leave envelope and integrity checks to it.
+func decodeFundedPackage(raw, expected []byte) (
+	*sdk.CustomAnchorTransferPackage, error) {
+
+	// SDK v1 envelope pieces are magic, schema version and payload length.
+	const headerSize = len("TAPCAPKG") + 2 + 4
+	if len(raw) <= headerSize || len(raw) > swapkit.PublicRPCMaxBytes {
+		return nil, swapkit.ErrInvalid
+	}
+	var peer struct {
+		Inputs []struct {
+			ProofSource sdk.CustomAnchorProofSourceSummary `json:"proof_source"`
+		} `json:"inputs"`
+	}
+	if err := json.Unmarshal(raw[headerSize:], &peer); err != nil ||
+		len(peer.Inputs) != 1 {
+
+		return nil, swapkit.ErrInvalid
+	}
+	source := peer.Inputs[0].ProofSource
+	if source.Kind != sdk.CustomAnchorProofSourceConfirmedFile ||
+		!bytes.Equal(source.Blob, expected) {
+
+		return nil, swapkit.ErrInvalid
+	}
+	return DecodePackage(raw)
 }
 
 // ValidateHTLCPackage binds a peer's native SDK package to the party's own
@@ -209,8 +241,7 @@ func checkSweepBudget(value int64, maxSweepFee uint64) error {
 // for its own claim or refund. The HTLC keeps the funding anchor value, which
 // the funder chose, so without this bound a party could co-sign an HTLC that
 // its own RecoveryRequest cannot spend. Pass the highest fee the party is
-// prepared to pay for that spend; it must not be zero for a party that claims
-// or refunds on chain.
+// prepared to pay for that spend as a positive amount in satoshis.
 //
 // It does not check the funding proof's history or the chain, and it does not
 // check timelock ordering.
@@ -225,7 +256,7 @@ func ValidateHTLCPackage(terms HTLCTerms, raw []byte, maxSweepFee uint64) (
 	if err != nil {
 		return nil, err
 	}
-	pkg, err := DecodePackage(raw)
+	pkg, err := decodeFundedPackage(raw, terms.InputProof)
 	if err != nil {
 		return nil, err
 	}
@@ -244,8 +275,7 @@ func ValidateHTLCPackage(terms HTLCTerms, raw []byte, maxSweepFee uint64) (
 	}
 	funded := terms.Input
 	in, out := pkg.Inputs[0], pkg.Outputs[0]
-	if !bytes.Equal(in.ProofSource.Blob, terms.InputProof) ||
-		in.AnchorOutpoint != funded.AnchorOutpoint ||
+	if in.AnchorOutpoint != funded.AnchorOutpoint ||
 		in.ScriptKey != funded.ScriptKey ||
 		in.Amount != funded.Amount ||
 		out.Amount != in.Amount || out.IssuanceID != in.IssuanceID ||
@@ -347,12 +377,17 @@ func ValidateHTLCPackage(terms HTLCTerms, raw []byte, maxSweepFee uint64) (
 	}
 	if out.ScriptMode != sdk.CustomAssetScriptExternal ||
 		out.OPTrueSpend != nil ||
-		!bytes.Equal(out.ScriptKey[1:], legacy.PubKey[1:]) {
+		!bytes.Equal(out.ScriptKey[1:], legacy.PubKey[1:]) ||
+		!matchesDescriptor(vOut.ScriptKey, legacy) {
 
 		return nil, swapkit.ErrInvalid
 	}
-	if _, err := OPTrueSpendInfo(out); err != nil {
-		return nil, err
+	// The parties exchange the HTLC proof directly. Neither authorizes
+	// tapd to deliver it to a courier chosen by the other party.
+	if vOut.ProofDeliveryAddress != nil ||
+		out.ProofDelivery.CourierAddress != "" {
+
+		return nil, swapkit.ErrInvalid
 	}
 
 	return pkg, nil

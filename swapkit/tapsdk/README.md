@@ -164,7 +164,12 @@ logs again: an archived exact proof returns its own confirmation result, and an
 anchor already in tapd's transfer log returns `ErrPending` until its proof is
 archived. An archived proof that can't be decoded is a fault of the archive and
 is returned as an error: it is neither pending nor a reason to log the transfer
-again. Call it again to poll; serialize invocations for one package, since the
+again. An archived proof that names a disconnected block returns
+`ErrStaleArchiveProof`. Tapd v0.8.9 watches wallet change and can leave an
+external output's archived proof stale. Obtain a fresh proof for the same
+outpoint and verify its current block before using it. Never log the transfer
+again to repair a stale proof. For ordinary confirmation lag, retry the read.
+Serialize invocations for one package, since the
 lookup and the publication are not atomic.
 Generic callers can use the native publication and proof APIs directly.
 `BindFinalPackage` accepts a peer's final Bitcoin witnesses only for the saved
@@ -240,8 +245,16 @@ for the first time, so a proof that is archived already can be read while
 tapd's wallet doesn't accept writes.
 `maxSweepFee` in `FallbackRequest`, `NewSwap` and `ValidateHTLCPackage` is the
 fee the HTLC output must still be able to pay for its later claim or refund,
-which remain single-input, single-output transactions. Each party passes the
-budget it needs for its own spend.
+which remain single-input, single-output transactions. Each party supplies a
+positive absolute fee in satoshis for its own spend.
+The HTLC uses the complete legacy script key descriptor and has no proof
+courier. The validator checks the agreed funding proof before SDK validation
+and enforces the 16 MiB public RPC bound on incoming packages.
+
+For Loop In, allow for the preimage to appear in the block after the outgoing
+payment expires. For Loop Out, calculate the last safe settlement height with
+`swapkit.SettleDeadline` using the lowest accepted expiry and the LND hold
+invoice cancellation margin.
 
 ## Validation
 

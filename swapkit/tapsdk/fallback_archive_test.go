@@ -145,12 +145,12 @@ func TestFallbackProofReadsArchiveWithoutDeclaring(t *testing.T) {
 			return swapkit.ErrPending
 		},
 	}, {
-		name: "reorged proof waits without the writer",
+		name: "stale archive is reported without the writer",
 		prepare: func(_ *archivedFallbackSDK, chain *bindingChain) {
 			chain.blocks[200].Header.Nonce++
 		},
 		err: func(*archivedFallbackSDK) error {
-			return swapkit.ErrPending
+			return ErrStaleArchiveProof
 		},
 	}, {
 		name: "first log needs the writer",

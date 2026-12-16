@@ -600,3 +600,12 @@ func fixtureVerified(raw []byte, valid bool) (*sdk.VerifyProofResponse, error) {
 		},
 	}, nil
 }
+
+// TestLastProofBoundedDecoder exercises the same decoder a consumer uses
+// when reading a proof file through SwapKit.
+func TestLastProofBoundedDecoder(t *testing.T) {
+	testMalformedRecordLength(t, func(t *testing.T, raw []byte) {
+		_, err := LastProof(raw)
+		require.Error(t, err)
+	})
+}

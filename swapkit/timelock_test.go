@@ -76,10 +76,15 @@ func TestLoopInTimelocks(t *testing.T) {
 		})
 	}
 
-	// The payment may stay pending until exactly one execution window
-	// before the HTLC refund opens.
-	require.NoError(t, valid.ValidatePayment(1030))
-	require.ErrorIs(t, valid.ValidatePayment(1031), ErrTimelockOrder)
+	// The preimage may first be observed in the block after payment expiry.
+	require.NoError(t, valid.ValidatePayment(1029))
+	require.ErrorIs(t, valid.ValidatePayment(1030), ErrTimelockOrder)
+
+	// With the smallest window, the fallback and claim each need a block.
+	minimal := valid
+	minimal.ExecutionDelta = MinExecutionDelta
+	require.NoError(t, minimal.ValidatePayment(1047))
+	require.ErrorIs(t, minimal.ValidatePayment(1048), ErrTimelockOrder)
 	require.ErrorIs(t, valid.ValidatePayment(899), ErrTimelockOrder)
 	require.ErrorIs(t, valid.ValidatePayment(0), ErrTimelockOrder)
 
@@ -163,4 +168,21 @@ func TestLoopOutTimelocks(t *testing.T) {
 	unsettled := valid
 	unsettled.SettleDelta = 0
 	require.ErrorIs(t, unsettled.ValidatePayment(2000), ErrTimelockOrder)
+}
+
+// TestSettleDeadline checks the last safe block, including subtraction bounds.
+func TestSettleDeadline(t *testing.T) {
+	locks := LoopOutTimelocks{HTLCExpiry: 1050, SettleDelta: 30}
+	deadline, err := SettleDeadline(1098, 18)
+	require.NoError(t, err)
+	require.EqualValues(t, 1079, deadline)
+	require.ErrorIs(t, locks.ValidatePayment(deadline), ErrTimelockOrder)
+
+	deadline, err = SettleDeadline(1099, 18)
+	require.NoError(t, err)
+	require.NoError(t, locks.ValidatePayment(deadline))
+	for _, margin := range []uint32{17, 18, math.MaxUint32} {
+		_, err := SettleDeadline(18, margin)
+		require.ErrorIs(t, err, ErrTimelockOrder)
+	}
 }
