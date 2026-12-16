@@ -3,6 +3,7 @@ package tapsdk
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 
@@ -197,9 +198,47 @@ const MaxPackageBytes = 2 * assetpolicy.MaxProvenanceBytes
 
 // DecodePackage bounds decoding and checks native integrity and signing policy.
 func DecodePackage(raw []byte) (*sdk.CustomAnchorTransferPackage, error) {
-	if len(raw) > MaxPackageBytes {
+	return decodePackage(raw, nil)
+}
+
+// decodePackage checks the virtual packets and, for funded spends, the
+// agreed input proof before the SDK validates the package.
+func decodePackage(raw, expected []byte) (
+	*sdk.CustomAnchorTransferPackage, error) {
+
+	// SDK v1 envelope pieces are magic, schema version and payload length.
+	const headerSize = len("TAPCAPKG") + 2 + 4
+	if len(raw) <= headerSize || len(raw) > MaxPackageBytes {
 		return nil, swapkit.ErrInvalid
 	}
+	var peer struct {
+		Inputs []struct {
+			ProofSource sdk.CustomAnchorProofSourceSummary `json:"proof_source"`
+		} `json:"inputs"`
+		Active  [][]byte `json:"active_virtual_psbts"`
+		Passive [][]byte `json:"passive_virtual_psbts"`
+	}
+	if err := json.Unmarshal(raw[headerSize:], &peer); err != nil {
+		return nil, swapkit.ErrInvalid
+	}
+	if expected != nil {
+		if len(peer.Inputs) != 1 {
+			return nil, swapkit.ErrInvalid
+		}
+		source := peer.Inputs[0].ProofSource
+		if source.Kind != sdk.CustomAnchorProofSourceConfirmedFile ||
+			!bytes.Equal(source.Blob, expected) {
+
+			return nil, swapkit.ErrInvalid
+		}
+	}
+
+	if !validPacketVersions(peer.Active) ||
+		!validPacketVersions(peer.Passive) {
+
+		return nil, swapkit.ErrInvalid
+	}
+
 	var pkg sdk.CustomAnchorTransferPackage
 	if err := pkg.UnmarshalBinary(raw); err != nil {
 		return nil, err
@@ -208,6 +247,25 @@ func DecodePackage(raw []byte) (*sdk.CustomAnchorTransferPackage, error) {
 		return nil, err
 	}
 	return &pkg, nil
+}
+
+// validPacketVersions checks the encoded version before SDK decoding.
+// TODO: Remove this check once the pinned Taproot Assets decoder enforces
+// a one-byte virtual packet version.
+func validPacketVersions(packets [][]byte) bool {
+	key := tappsbt.PsbtKeyTypeGlobalTapPsbtVersion
+	for _, raw := range packets {
+		packet, err := DecodePSBT(raw)
+		if err != nil {
+			return false
+		}
+		for _, field := range packet.Unknowns {
+			if bytes.HasPrefix(field.Key, key) && len(field.Value) != 1 {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // DecodeFinalPackage also verifies the complete Bitcoin witness.

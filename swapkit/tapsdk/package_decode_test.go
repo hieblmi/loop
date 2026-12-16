@@ -8,6 +8,7 @@ import (
 
 	"github.com/lightninglabs/loop/swapkit"
 	sdk "github.com/lightninglabs/tap-sdk"
+	"github.com/lightninglabs/taproot-assets/tappsbt"
 	"github.com/stretchr/testify/require"
 )
 
@@ -51,4 +52,29 @@ func TestDecodePackage(t *testing.T) {
 func TestDecodePackageSizeLimit(t *testing.T) {
 	_, err := DecodePackage(make([]byte, MaxPackageBytes+1))
 	require.ErrorIs(t, err, swapkit.ErrInvalid)
+}
+
+// TestVirtualPacketVersions checks the temporary decoder guard against
+// the version field in a real SDK packet.
+func TestVirtualPacketVersions(t *testing.T) {
+	pkg := signingPackage(t)
+	require.NotEmpty(t, pkg.ActiveVirtualPsbts)
+	require.True(t, validPacketVersions(pkg.ActiveVirtualPsbts))
+
+	packet, err := DecodePSBT(pkg.ActiveVirtualPsbts[0])
+	require.NoError(t, err)
+	for _, field := range packet.Unknowns {
+		if !bytes.Equal(field.Key, tappsbt.PsbtKeyTypeGlobalTapPsbtVersion) {
+			continue
+		}
+
+		for _, value := range [][]byte{nil, {0, 0}} {
+			field.Value = value
+			raw, err := EncodePSBT(packet)
+			require.NoError(t, err)
+			require.False(t, validPacketVersions([][]byte{raw}))
+		}
+		return
+	}
+	t.Fatal("fixture is missing a virtual packet version")
 }

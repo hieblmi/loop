@@ -2,7 +2,6 @@ package tapsdk
 
 import (
 	"bytes"
-	"encoding/json"
 	"reflect"
 
 	"github.com/btcsuite/btcd/btcutil/psbt"
@@ -207,28 +206,10 @@ func checkSweepBudget(value int64, maxSweepFee uint64) error {
 func decodeFundedPackage(raw, expected []byte) (
 	*sdk.CustomAnchorTransferPackage, error) {
 
-	// SDK v1 envelope pieces are magic, schema version and payload length.
-	const headerSize = len("TAPCAPKG") + 2 + 4
-	if len(raw) <= headerSize || len(raw) > swapkit.PublicRPCMaxBytes {
+	if len(raw) > swapkit.PublicRPCMaxBytes || len(expected) == 0 {
 		return nil, swapkit.ErrInvalid
 	}
-	var peer struct {
-		Inputs []struct {
-			ProofSource sdk.CustomAnchorProofSourceSummary `json:"proof_source"`
-		} `json:"inputs"`
-	}
-	if err := json.Unmarshal(raw[headerSize:], &peer); err != nil ||
-		len(peer.Inputs) != 1 {
-
-		return nil, swapkit.ErrInvalid
-	}
-	source := peer.Inputs[0].ProofSource
-	if source.Kind != sdk.CustomAnchorProofSourceConfirmedFile ||
-		!bytes.Equal(source.Blob, expected) {
-
-		return nil, swapkit.ErrInvalid
-	}
-	return DecodePackage(raw)
+	return decodePackage(raw, expected)
 }
 
 // ValidateHTLCPackage binds a peer's native SDK package to the party's own
